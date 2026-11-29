@@ -1,9 +1,13 @@
 import { useState, useRef, useEffect } from 'react';
-import { Camera, Upload, Fish, Loader2, Info, X, RefreshCw, MapPin, Navigation, Store, Phone, Mail, Building2, MessageCircle, Send, Book, ChevronRight, Brain, ExternalLink, Shield } from 'lucide-react';
+import { Camera, Upload, Fish, Loader2, Info, X, RefreshCw, MapPin, Navigation, Store, Phone, Mail, Building2, MessageCircle, Send, Book, ChevronRight, Brain, ExternalLink, Shield, User as UserIcon, ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import FishAnalysisDashboard from './components/FishAnalysisDashboard';
 import About from './components/About';
+import UserProfile from './components/UserProfile';
+import AdminPortal from './components/AdminPortal';
+import { supabase, isSupabaseConfigured } from './lib/supabase';
+import { defaultFishDatabase } from './data/fishWikiData';
 
 import {
   Language,
@@ -34,6 +38,8 @@ export default function App() {
   const [chatLoading, setChatLoading] = useState(false);
   const [_user, setUser] = useState<User | null>(null);
   const [selectedFish, setSelectedFish] = useState<FishData | null>(null);
+  const [zoomedFishImage, setZoomedFishImage] = useState<{ src: string; title: string; subtitle: string } | null>(null);
+  const [zoomScale, setZoomScale] = useState<number>(1);
   const [language, _setLanguage] = useState<Language>('en');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -43,6 +49,12 @@ export default function App() {
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const [showCamera, setShowCamera] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
 
   // Weather simulation cycle (Legacy - kept for fallback or removed if real API preferred)
   // Removed static scenarios to use dynamic data
@@ -182,8 +194,20 @@ Return ONLY the text.`;
         }
 
         const loggedIn = localStorage.getItem('aqualens_logged_in');
+        const currentUserRaw = localStorage.getItem('aqualens_current_user');
         if (loggedIn === 'true') {
           setIsLoggedIn(true);
+          if (currentUserRaw) {
+            const parsed = JSON.parse(currentUserRaw);
+            setUser({
+              id: userId || 'unknown',
+              name: parsed.name,
+              email: parsed.email,
+              role: parsed.role || 'user',
+              picture: `https://ui-avatars.com/api/?name=${encodeURIComponent(parsed.name)}&background=random`,
+              provider: 'local',
+            });
+          }
         }
       } catch (error) {
         const newId = generateUserId();
@@ -191,6 +215,29 @@ Return ONLY the text.`;
       }
     };
     initializeUser();
+
+    if (!isSupabaseConfigured || !supabase) return;
+    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.user) {
+        const email = session.user.email || '';
+        const name = (session.user.user_metadata?.name as string) || email.split('@')[0];
+        localStorage.setItem('aqualens_logged_in', 'true');
+        localStorage.setItem('aqualens_current_user', JSON.stringify({ name, email, role: 'user' }));
+        setUser({
+          id: session.user.id,
+          name,
+          email,
+          role: 'user',
+          picture: `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=random`,
+          provider: 'supabase',
+        });
+        setIsLoggedIn(true);
+      }
+    });
+
+    return () => {
+      authListener.subscription.unsubscribe();
+    };
   }, []);
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -212,6 +259,68 @@ Return ONLY the text.`;
     setResult(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
+    }
+  };
+
+  const openCamera = async () => {
+    setCameraError(null);
+    setShowCamera(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } }
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+      }
+    } catch (err: any) {
+      setCameraError('Camera access denied or not available. Please allow camera permissions.');
+      console.error('Camera error:', err);
+    }
+  };
+
+  const closeCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(t => t.stop());
+      streamRef.current = null;
+    }
+    setShowCamera(false);
+    setCameraError(null);
+  };
+
+  const capturePhoto = () => {
+    if (!videoRef.current || !canvasRef.current) return;
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    setImage(dataUrl);
+    setResult(null);
+    closeCamera();
+  };
+
+  const switchCamera = async () => {
+    const newMode = facingMode === 'environment' ? 'user' : 'environment';
+    setFacingMode(newMode);
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(t => t.stop());
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: newMode, width: { ideal: 1280 }, height: { ideal: 720 } }
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+      }
+    } catch (err) {
+      setCameraError('Could not switch camera.');
     }
   };
 
@@ -368,12 +477,26 @@ Be specific about identifying features like coloration, body shape, fin structur
   };
 
 
-  const coastGuardDepartments: Department[] = [
+  const defaultDepartments: Department[] = [
     { name: "Public Relations", telephone: "+91-11-23115153", fax: "+91-11-23387926", email: "pro@indiancoastguard.nic.in" },
     { name: "Recruitment", telephone: "+91-120-2201335", fax: "+91-120-2414395", email: "dte-rect@indiancoastguard.nic.in" },
     { name: "Operations", telephone: "+91-11-23115090", fax: "+91-11-23383196", email: "dte-ops@indiancoastguard.nic.in" },
     { name: "Information & Technology", telephone: "+91-11-23115242", fax: "-", email: "dte-it@indiancoastguard.nic.in" }
   ];
+
+  const [coastGuardDepartments, setCoastGuardDepartments] = useState<Department[]>(() => {
+    try {
+      const saved = localStorage.getItem('aqualens_departments');
+      return saved ? JSON.parse(saved) : defaultDepartments;
+    } catch {
+      return defaultDepartments;
+    }
+  });
+
+  const updateDepartments = (depts: Department[]) => {
+    setCoastGuardDepartments(depts);
+    localStorage.setItem('aqualens_departments', JSON.stringify(depts));
+  };
 
   const languages: Record<Language, { name: string; flag: string }> = {
     en: { name: 'English', flag: '🇬🇧' },
@@ -385,86 +508,22 @@ Be specific about identifying features like coloration, body shape, fin structur
     ml: { name: 'മലയാളം', flag: '🇮🇳' },
   };
 
-  const fishDatabase: FishData[] = [
-    {
-      id: 1,
-      name: { en: "Hilsa", hi: "इलिश", mr: "हिलसा", ta: "உல்லம்", te: "పులస", bn: "ইলিশ", ml: "ഇലിഷ" },
-      scientificName: "Tenualosa ilisha",
-      description: { en: "The Hilsa is a popular food fish in South Asia, known for its rich flavor and tender texture.", hi: "हिल्सा दक्षिण एशिया में एक लोकप्रिय खाद्य मछली है, जो अपने समृद्ध स्वाद के लिए जानी जाती है।", mr: "हिल्सा ही दक्षिण आशियातील एक लोकप्रिय अन्न मासा आहे।", ta: "இலிசா தெற்காசியாவில் பிரபலமான உணவு மீன்.", te: "హిల్సా దక్షిణాసియాలో ప్రసిద్ధ ఆహార చేప.", bn: "ইলিশ দক্ষিণ এশিয়ার একটি জনপ্রিয় খাদ্য মাছ।", ml: "ഇലിഷ ദക്ഷിണേഷ്യയിലെ ഒരു പ്രശസ്ത ഭക്ഷ്യ മത്സ്യമാണ്." },
-      habitat: { en: "Found in rivers and coastal waters.", hi: "नदियों और तटीय जल में पाई जाती है।", mr: "नद्या आणि किनारी पाण्यात आढळते।", ta: "ஆறுகள் மற்றும் கடலோர நீரில் காணப்படுகிறது.", te: "నదులు మరియు తీర జలాల్లో కనిపిస్తుంది.", bn: "নদী এবং উপকূলীয় জলে পাওয়া যায়।", ml: "ഇന്ത്യൻ മഹാസമുദ്രത്തിലെ തീരദേശ ജലം." },
-      color: "#94a3b8",
-      category: "Brackish",
-      vitamins: { en: "Omega-3, Vitamin A, Vitamin D", hi: "ओमेगा-3, विटामिन ए, विटामिन डी", mr: "ओमेगा-3, व्हिटॅमिन ए, डी", ta: "Omega-3, Vitamin A", te: "Omega-3, Vitamin A", bn: "ওমেগা-৩, ভিটামিন এ", ml: "ഒമേഗ -3, വിറ്റാമിൻ എ" },
-      idealConditions: { en: "Temperature: 25-30°C, Slow moving river water during Monsoon.", hi: "तापमान: 25-30 डिग्री सेल्सियस, मानसून के दौरान धीमी नदी।", mr: "मान्सूनमध्ये मंद वाहणारे नदीचे पाणी।", ta: "Slow moving river.", te: "Slow moving river.", bn: "Slow moving river.", ml: "Slow moving river." },
-      isPoisonous: false,
-      image: "https://www.bbassets.com/media/uploads/p/l/800436628_2-me-fresh-fish-hilsa.jpg"
-    },
-    {
-      id: 2,
-      name: { en: "Silver Pomfret", hi: "सिल्वर पोमफ्रेट", mr: "पापलेट", ta: "வவ்வால்", te: "చంద్రమ", bn: "পমফ্রেট", ml: "ആവോലി" },
-      scientificName: "Pampus argenteus",
-      description: { en: "Highly valued food fish with delicate white flesh and a subtle sweet taste.", hi: "नाजुक सफेद मांस वाली अत्यधिक मूल्यवान खाद्य मछली।", mr: "चांदी पापलेट एक मौल्यवान मासा आहे।", ta: "வெள்ளி வவ்வால் மதிப்புமிக்க உணவு மீன்.", te: "వెండి చంద్రమ విలువైన ఆహార చేప.", bn: "সিলভার পমফ্রেট একটি মূল্যবান মাছ।", ml: "വെള്ളി ആവോലി വിലപ്പെട്ട മത്സ്യമാണ്." },
-      habitat: { en: "Indo-Pacific coastal waters.", hi: "हिंद-प्रशांत तटीय जल।", mr: "हिंद-प्रशांत किनारी पाणी।", ta: "இந்தோ-பசிபிக் பகுதி.", te: "ఇండో-పసిఫిక్ ప్రాంతం.", bn: "ইন্দো-প্যাসিফিক অঞ্চল।", ml: "ഇൻഡോ-പസഫിക് മേഖല." },
-      color: "#e2e8f0",
-      category: "Saltwater",
-      vitamins: { en: "Omega-3, Vitamin B12, Phosphorus", hi: "ओमेगा-3, विटामिन बी12, फास्फोरस", mr: "ओमेगा-3, व्हिटॅमिन बी12", ta: "B12, Phosphorus", te: "B12, Phosphorus", bn: "বি১২, ফসফরাস", ml: "വിറ്റാമിൻ ബി 12" },
-      idealConditions: { en: "Indo-Pacific tropical waters, depth 10-80m.", hi: "हिंद-प्रशांत उष्णकटिबंधीय जल, गहराई 10-80 मीटर।", mr: "हिंद-प्रशांत प्रदेश।", ta: "Indo-Pacific.", te: "Indo-Pacific.", bn: "Indo-Pacific.", ml: "Indo-Pacific." },
-      isPoisonous: false,
-      image: "https://www.bbassets.com/media/uploads/p/l/800436473_1-me-fresh-fish-silver-pomfret-large-white-manji.jpg"
-    },
-    {
-      id: 3,
-      name: { en: "Indian Mackerel", hi: "बंगड़ा", mr: "बांगडा", ta: "காஞ்சல்", te: "అయల", bn: "ম্যাকরেল", ml: "അയല" },
-      scientificName: "Rastrelliger kanagurta",
-      description: { en: "Deep-bodied oily fish with silver-grey back and black stripes.", hi: "चांदी-धूसर पीठ और काली धारियों वाली तैलीय मछली।", mr: "भारतीय बांगडा एक सामान्य मासा आहे।", ta: "இந்திய காஞ்சல் பொதுவான மீன்.", te: "భారతీయ అయల సాధారణ చేప.", bn: "ভারতীয় ম্যাকরেল একটি সাধারণ মাছ।", ml: "ഇന്ത്യൻ അയല സാധാരണ മത്സ്യമാണ്." },
-      habitat: { en: "Warm coastal waters of Indian Ocean.", hi: "हिंद महासागर के गर्म तटीय जल।", mr: "हिंद महासागराचे किनारी पाणी।", ta: "இந்திய பெருங்கடலின் கடலோர நீர்.", te: "హిందూ మహాసముద్రం తీర జలాలు.", bn: "ভারত মহাসাগরের উপকূলীয় জল।", ml: "ഇന്ത്യൻ മഹാസമുദ്രത്തിലെ തീരദേശ ജലം." },
-      color: "#60a5fa",
-      category: "Saltwater",
-      vitamins: { en: "Vitamin D, B12, Magnesium, Omega-3", hi: "विटामिन डी, बी12, मैग्नीशियम, ओमेगा-3", mr: "व्हिटॅमिन डी, बी12, ओमेगा-3", ta: "Vitamin D, B12", te: "Vitamin D, B12", bn: "ভিটামিন ডি, বি১২", ml: "വിറ്റാമിൻ ഡി, ബി 12" },
-      idealConditions: { en: "Warm surface waters near coral reefs.", hi: "मूंगा चट्टानों के पास गर्म सतही जल।", mr: "प्रवाळ खडकांजवळचे पाणी।", ta: "Warm surface waters.", te: "Warm surface waters.", bn: "Warm surface waters.", ml: "Warm surface waters." },
-      isPoisonous: false,
-      image: "https://static.wixstatic.com/media/42a449_65e9b00aae9748b6ae473e5ce006a4c7~mv2.jpg/v1/fill/w_480,h_480,al_c,q_80/Indian%20mackerel.jpg"
-    },
-    {
-      id: 4,
-      name: { en: "Rohu", hi: "रोहू", mr: "रोहू", ta: "ரோகு", te: "రోహు", bn: "রুই", ml: "രോഹു" },
-      scientificName: "Labeo rohita",
-      description: { en: "Large freshwater carp, extremely popular in culinary dishes across India.", hi: "बड़ी मीठे पानी की कार्प, पूरे भारत के व्यंजनों में लोकप्रिय।", mr: "रोहू नद्यांमध्ये आढळणारी प्रमुख कार्प प्रजाती आहे।", ta: "ரோகு ஆறுகளில் காணப்படும் முக்கிய கெண்டை மீன் இனமாகும்.", te: "రోహు నదులలో కనిపించే ప్రధాన కార్ప్ జాతి.", bn: "রুই নদীগুলির একটি প্রধান কার্প প্রজাতি।", ml: "നദികളിൽ കാണപ്പെടുന്ന പ്രധാന കാർപ്പ് ഇനമാണ് രോഹു." },
-      habitat: { en: "Freshwater rivers and managed ponds.", hi: "मीठे पानी की नदियां और तालाब।", mr: "गोड्या पाण्यातील नद्या आणि तलाव।", ta: "நன்னீர் ஆறுகள் மற்றும் குளங்கள்.", te: "మంచినీటి నదులు మరియు చెరువులు.", bn: "মিষ্টি জলের নদী এবং পুকুর।", ml: "ശുദ്ധജല നദികളും കുളങ്ങളും." },
-      color: "#9ca3af",
-      category: "Freshwater",
-      vitamins: { en: "High Protein, Vitamin C, Calcium", hi: "उच्च प्रोटीन, विटामिन सी, कैल्शियम", mr: "प्रोटीन, व्हिटॅमिन सी", ta: "Protein, Vitamin C", te: "Protein, Vitamin C", bn: "প্রোটিন, ভিটামিন সি", ml: "പ്രോട്ടീൻ, വിറ്റാമിൻ സി" },
-      idealConditions: { en: "Temperature: 20-30°C, Alkaline pH level.", hi: "तापमान: 20-30 डिग्री सेल्सियस, क्षारीय पीएच स्तर।", mr: "स्वच्छ पाणी।", ta: "Freshwater lakes.", te: "Freshwater lakes.", bn: "Freshwater lakes.", ml: "Freshwater lakes." },
-      isPoisonous: false,
-      image: "https://www.bigbasket.com/media/uploads/p/m/40178465_2-fresho-rohu-whole-preservative-free.jpg"
-    },
-    {
-      id: 5,
-      name: { en: "Puffer Fish", hi: "पफर फिश", mr: "पफर मासा", ta: "பஃபர் மீன்", te: "పఫర్ చేప", bn: "পাফার মাছ", ml: "പഫർ മത്സ്യം" },
-      scientificName: "Tetraodontidae",
-      description: { en: "Slow moving fish that can inflate into a ball for protection.", hi: "बॉल की तरह फूलने वाली मछली, रक्षा के लिए प्रसिद्ध।", mr: "संरक्षणासाठी फुगणारा मासा।", ta: "ஆபத்து வந்தால் பந்து போல் ஊதிக் கொள்ளும்.", te: "రక్షణ కోసం బంతిలా ఉబ్బుతుంది.", bn: "রক্ষার জন্য বলের মতো ফুলে যায়।", ml: "ഫുട്ബോൾ പോലെ വീർക്കുന്ന മത്സ്യം." },
-      habitat: { en: "Tropical and subtropical marine waters.", hi: "उष्णकटिबंधीय समुद्री जल।", mr: "उष्णकटिबंधीय समुद्र।", ta: "Tropical oceans.", te: "Tropical oceans.", bn: "Tropical oceans.", ml: "Tropical oceans." },
-      color: "#fde047",
-      category: "Saltwater",
-      vitamins: { en: "Not recommended for consumption", hi: "सेवन के लिए अनुशंसित नहीं", mr: "खाण्यासाठी शिफारस केलेली नाही", ta: "Not for food.", te: "Not for food.", bn: "Not for food.", ml: "ഭക്ഷിക്കരുത്." },
-      idealConditions: { en: "Sandy reefs and seagrass beds.", hi: "रेतीले मूंगा चट्टान और समुद्री घास।", mr: "समुद्री भाग।", ta: "Sandy reefs.", te: "Sandy reefs.", bn: "Sandy reefs.", ml: "Sandy reefs." },
-      isPoisonous: true,
-      image: "https://www.keywestaquarium.com/wp-content/uploads/2024/12/puffer-fish-mobile.jpg"
-    },
-    {
-      id: 6,
-      name: { en: "Red Snapper", hi: "रेड स्नैपर", mr: "तांबसा", ta: "சங்கரா", te: "ఎర్ర మట్ట", bn: "রাঙ্গা কৈ", ml: "പഹരി" },
-      scientificName: "Lutjanus campechanus",
-      description: { en: "Prized for its firm texture and sweet, nutty flavor.", hi: "अपने कड़े बनावट और मीठे स्वाद के लिए प्रसिद्ध।", mr: "रेड स्नैपर त्याच्या लाल त्वचेसाठी ओळखला जातो।", ta: "Red Snapper is known for its red skin.", te: "Red Snapper is known for its red skin.", bn: "Red Snapper is known for its red skin.", ml: "Red Snapper is known for its red skin." },
-      habitat: { en: "Rocky bottoms and offshore reefs.", hi: "पथरीले तल और अपतटीय चट्टानें।", mr: "खडक आणि खडकाळ तळ।", ta: "Reefs and rocky bottoms.", te: "Reefs and rocky bottoms.", bn: "Reefs and rocky bottoms.", ml: "Reefs and rocky bottoms." },
-      color: "#ef4444",
-      category: "Saltwater",
-      vitamins: { en: "Vitamin B12, Selenium, Omega-3", hi: "विटामिन बी12, सेलेनियम, ओमेगा-3", mr: "बी12, सेलेनियम", ta: "Selenium, Omega-3", te: "Selenium, Omega-3", bn: "বি১২, সেলেনিয়াম", ml: "വിറ്റാമിൻ ബി 12" },
-      idealConditions: { en: "Depth 30-190m, stable temperature.", hi: "गहराई 30-190 मीटर, स्थिर तापमान।", mr: "खोल समुद्र।", ta: "Offshore reefs.", te: "Offshore reefs.", bn: "Offshore reefs.", ml: "Offshore reefs." },
-      isPoisonous: false,
-      image: "https://media.istockphoto.com/id/135898272/photo/whole-fresh-red-snapper.jpg?s=612x612&w=0&k=20&c=2HY-DeDg_Id9KxrzzTY3pudyMzqcrdZcVpBk0wLtNOk="
+  const [fishDatabase, setFishDatabase] = useState<FishData[]>(() => {
+    try {
+      const saved = localStorage.getItem('aqualens_fish_db');
+      if (!saved) return defaultFishDatabase;
+      const parsed: FishData[] = JSON.parse(saved);
+      const existingIds = new Set(parsed.map(f => f.id));
+      return [...parsed, ...defaultFishDatabase.filter(f => !existingIds.has(f.id))];
+    } catch {
+      return defaultFishDatabase;
     }
-  ];
+  });
+
+  const updateFishDatabase = (list: FishData[]) => {
+    setFishDatabase(list);
+    localStorage.setItem('aqualens_fish_db', JSON.stringify(list));
+  };
 
   const filteredFish = fishDatabase.filter(fish => {
     const matchesSearch = fish.name[language].toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -520,20 +579,45 @@ Be specific about identifying features like coloration, body shape, fin structur
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChatMessage(); }
   };
 
-  const handleLogin = (userData: { name: string; email: string }) => {
+  const handleLogin = (userData: { name: string; email: string; role?: 'user' | 'admin' }) => {
     setUser({
       ...userData,
       id: userId || 'unknown',
+      role: userData.role || 'user',
       picture: `https://ui-avatars.com/api/?name=${encodeURIComponent(userData.name)}&background=random`,
       provider: 'local'
     });
     setIsLoggedIn(true);
+    setActiveTab('identify');
   };
 
-  const logout = () => {
-    localStorage.removeItem('_logged_in');
-    localStorage.removeItem('_current_user');
+  const logout = async () => {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.auth.signOut();
+    }
+    localStorage.removeItem('aqualens_logged_in');
+    localStorage.removeItem('aqualens_current_user');
+    setUser(null);
     setIsLoggedIn(false);
+  };
+
+  const deleteScanItem = async (id: string) => {
+    const updated = scanHistory.filter(item => item.id !== id);
+    setScanHistory(updated);
+    try {
+      await window.storage.set('scan_history', JSON.stringify(updated));
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const clearAllScans = async () => {
+    setScanHistory([]);
+    try {
+      await window.storage.delete('scan_history');
+    } catch (e) {
+      console.error(e);
+    }
   };
 
   if (!isLoggedIn) {
@@ -684,7 +768,7 @@ Be specific about identifying features like coloration, body shape, fin structur
                 <div className="p-6 glass-card rounded-3xl md:p-8 animate-fade-in">
                   <div className="mb-6 text-center">
                     <h2 className="mb-2 text-2xl font-bold">Scan Fish</h2>
-                    <p className="text-sm text-slate-400">Upload a photo to identify species, assess freshness & quality</p>
+                    <p className="text-sm text-slate-400">Take a photo or upload to identify species, assess freshness & quality</p>
                   </div>
 
                   <label className="relative flex flex-col items-center justify-center w-full overflow-hidden transition-all border-2 border-dashed cursor-pointer h-72 border-white/20 rounded-2xl hover:border-cyan-400/50 hover:bg-white/5 group bg-slate-900/50">
@@ -701,12 +785,32 @@ Be specific about identifying features like coloration, body shape, fin structur
                         <div className="p-5 mb-4 rounded-full bg-gradient-to-br from-blue-600/20 to-cyan-400/20 ring-1 ring-white/10">
                           <Upload className="w-10 h-10 text-cyan-400" />
                         </div>
-                        <p className="text-lg font-semibold text-slate-200">Upload Photo</p>
+                        <p className="text-lg font-semibold text-slate-200">Tap to Upload Photo</p>
                         <p className="mt-1 text-sm text-slate-500">JPG, PNG, WEBP</p>
                       </div>
                     )}
                     <input ref={fileInputRef} type="file" className="hidden" accept="image/*" onChange={handleImageUpload} />
                   </label>
+
+                  {/* Camera + Upload action buttons (shown when no image) */}
+                  {!image && (
+                    <div className="flex gap-3 mt-4">
+                      <button
+                        onClick={openCamera}
+                        className="flex-1 flex items-center justify-center gap-2 py-4 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold rounded-xl transition-all shadow-lg shadow-cyan-500/20 active:scale-[0.98]"
+                      >
+                        <Camera className="w-5 h-5" />
+                        Open Camera
+                      </button>
+                      <button
+                        onClick={() => fileInputRef.current?.click()}
+                        className="flex-1 flex items-center justify-center gap-2 py-4 bg-white/5 border border-white/10 hover:bg-white/10 text-slate-200 font-bold rounded-xl transition-all active:scale-[0.98]"
+                      >
+                        <Upload className="w-5 h-5" />
+                        Upload Photo
+                      </button>
+                    </div>
+                  )} 
 
                   {image && !result && (
                     <button
@@ -981,8 +1085,29 @@ Be specific about identifying features like coloration, body shape, fin structur
                       <button onClick={() => setSelectedFish(null)} className="flex items-center gap-1 mb-4 text-sm font-bold text-cyan-400 hover:text-white">← Back to List</button>
                       <div className="flex flex-col gap-8 lg:flex-row">
                         <div className="flex-shrink-0 w-full lg:w-80">
-                          <div className="relative group">
-                            <img src={selectedFish.image} alt={selectedFish.name[language]} className="w-full aspect-square object-cover rounded-[2rem] shadow-2xl border-4 border-white/10" />
+                          <div
+                            onClick={() => {
+                              setZoomScale(1);
+                              setZoomedFishImage({
+                                src: selectedFish.image,
+                                title: selectedFish.name[language],
+                                subtitle: selectedFish.scientificName,
+                              });
+                            }}
+                            className="relative group cursor-zoom-in overflow-hidden rounded-[2rem] shadow-2xl border-4 border-white/10"
+                            title="Click to zoom"
+                          >
+                            <img
+                              src={selectedFish.image}
+                              alt={selectedFish.name[language]}
+                              className="w-full aspect-square object-cover transition-transform duration-300 group-hover:scale-105"
+                            />
+                            <div className="absolute inset-0 flex items-center justify-center transition-opacity opacity-0 bg-black/40 group-hover:opacity-100">
+                              <div className="flex items-center gap-2 px-4 py-2 text-xs font-bold text-white border rounded-full bg-slate-900/80 border-white/20 backdrop-blur-md">
+                                <ZoomIn className="w-4 h-4 text-cyan-400" />
+                                Click to Zoom
+                              </div>
+                            </div>
                             {selectedFish.isPoisonous && (
                               <div className="absolute flex items-center gap-2 px-4 py-2 font-bold text-white border rounded-full shadow-xl top-4 right-4 bg-red-500/90 backdrop-blur-md border-red-400/50">
                                 <Shield className="w-4 h-4" />
@@ -1035,8 +1160,182 @@ Be specific about identifying features like coloration, body shape, fin structur
                   )}
                 </div>
               )}
+
+              {activeTab === 'profile' && _user && (
+                <UserProfile
+                  currentUser={_user}
+                  scanHistory={scanHistory}
+                  onLogout={logout}
+                  onClearHistory={clearAllScans}
+                />
+              )}
+
+              {activeTab === 'admin' && _user?.role === 'admin' && (
+                <AdminPortal
+                  currentUser={_user}
+                  scanHistory={scanHistory}
+                  onDeleteScan={deleteScanItem}
+                  onClearAllScans={clearAllScans}
+                  fishList={fishDatabase}
+                  onUpdateFishList={updateFishDatabase}
+                  departments={coastGuardDepartments}
+                  onUpdateDepartments={updateDepartments}
+                />
+              )}
             </main>
           </div>
+        </div>
+      )}
+
+      {/* Wiki Image Zoom Modal */}
+      {zoomedFishImage && (
+        <div
+          className="fixed inset-0 z-[110] flex flex-col bg-black/90 backdrop-blur-xl"
+          onClick={() => setZoomedFishImage(null)}
+        >
+          <div
+            className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-slate-950/80"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div>
+              <h3 className="text-lg font-bold text-white">{zoomedFishImage.title}</h3>
+              <p className="text-xs italic text-cyan-400">{zoomedFishImage.subtitle}</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setZoomScale((s) => Math.max(0.5, Number((s - 0.25).toFixed(2))))}
+                className="p-2 text-white transition-all rounded-xl bg-white/10 hover:bg-white/20"
+                title="Zoom Out"
+              >
+                <ZoomOut className="w-5 h-5" />
+              </button>
+              <span className="w-14 text-xs font-bold text-center text-slate-300">
+                {Math.round(zoomScale * 100)}%
+              </span>
+              <button
+                onClick={() => setZoomScale((s) => Math.min(3, Number((s + 0.25).toFixed(2))))}
+                className="p-2 text-white transition-all rounded-xl bg-white/10 hover:bg-white/20"
+                title="Zoom In"
+              >
+                <ZoomIn className="w-5 h-5" />
+              </button>
+              <button
+                onClick={() => setZoomScale(1)}
+                className="p-2 text-white transition-all rounded-xl bg-white/10 hover:bg-white/20"
+                title="Reset Zoom"
+              >
+                <RotateCcw className="w-5 h-5" />
+              </button>
+              <button
+                onClick={() => setZoomedFishImage(null)}
+                className="p-2 ml-2 text-white transition-all rounded-xl bg-red-500/20 hover:bg-red-500/80"
+                title="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="flex items-center justify-center flex-1 p-6 overflow-auto"
+            onWheel={(e) => {
+              e.stopPropagation();
+              const delta = e.deltaY < 0 ? 0.2 : -0.2;
+              setZoomScale((s) => Math.min(3, Math.max(0.5, Number((s + delta).toFixed(2)))));
+            }}
+          >
+            <img
+              src={zoomedFishImage.src}
+              alt={zoomedFishImage.title}
+              onClick={(e) => {
+                e.stopPropagation();
+                setZoomScale((s) => (s > 1 ? 1 : 2));
+              }}
+              style={{ transform: `scale(${zoomScale})` }}
+              className={`max-w-full max-h-[80vh] rounded-2xl shadow-2xl border border-white/10 transition-transform duration-200 ${zoomScale > 1 ? 'cursor-zoom-out' : 'cursor-zoom-in'}`}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Camera Modal */}
+      {showCamera && (
+        <div className="fixed inset-0 z-[100] flex flex-col bg-black">
+          <div className="relative flex-1 flex items-center justify-center overflow-hidden">
+            {cameraError ? (
+              <div className="p-8 text-center">
+                <Camera className="w-16 h-16 mx-auto mb-4 text-red-400 opacity-60" />
+                <p className="text-red-300 font-semibold mb-6">{cameraError}</p>
+                <button
+                  onClick={closeCamera}
+                  className="px-6 py-3 bg-white/10 rounded-xl text-white font-bold hover:bg-white/20 transition-all"
+                >
+                  Close
+                </button>
+              </div>
+            ) : (
+              <video
+                ref={videoRef}
+                className="w-full h-full object-cover"
+                playsInline
+                muted
+                autoPlay
+              />
+            )}
+            {/* Viewfinder overlay */}
+            {!cameraError && (
+              <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                <div className="w-72 h-72 border-2 border-white/40 rounded-3xl relative">
+                  <span className="absolute top-0 left-0 w-8 h-8 border-t-4 border-l-4 border-cyan-400 rounded-tl-2xl" />
+                  <span className="absolute top-0 right-0 w-8 h-8 border-t-4 border-r-4 border-cyan-400 rounded-tr-2xl" />
+                  <span className="absolute bottom-0 left-0 w-8 h-8 border-b-4 border-l-4 border-cyan-400 rounded-bl-2xl" />
+                  <span className="absolute bottom-0 right-0 w-8 h-8 border-b-4 border-r-4 border-cyan-400 rounded-br-2xl" />
+                </div>
+                <p className="absolute bottom-32 text-white/60 text-xs font-medium tracking-widest uppercase">Point at a fish</p>
+              </div>
+            )}
+            {/* Close button */}
+            <button
+              onClick={closeCamera}
+              className="absolute top-4 right-4 p-3 bg-black/50 rounded-full text-white hover:bg-red-500/80 transition-all backdrop-blur-md"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* Camera Controls */}
+          {!cameraError && (
+            <div className="flex items-center justify-around px-8 py-6 bg-black/90 backdrop-blur-xl">
+              {/* Switch Camera */}
+              <button
+                onClick={switchCamera}
+                className="p-4 rounded-full bg-white/10 text-white hover:bg-white/20 transition-all active:scale-90"
+                title="Switch Camera"
+              >
+                <RefreshCw className="w-6 h-6" />
+              </button>
+
+              {/* Capture Button */}
+              <button
+                onClick={capturePhoto}
+                className="w-20 h-20 rounded-full bg-white border-4 border-cyan-400 shadow-2xl shadow-cyan-500/40 hover:bg-cyan-50 transition-all active:scale-90 flex items-center justify-center"
+              >
+                <div className="w-14 h-14 rounded-full bg-gradient-to-br from-cyan-400 to-blue-500" />
+              </button>
+
+              {/* Upload fallback */}
+              <button
+                onClick={() => { closeCamera(); fileInputRef.current?.click(); }}
+                className="p-4 rounded-full bg-white/10 text-white hover:bg-white/20 transition-all active:scale-90"
+                title="Upload from Gallery"
+              >
+                <Upload className="w-6 h-6" />
+              </button>
+            </div>
+          )}
+
+          {/* Hidden canvas for capture */}
+          <canvas ref={canvasRef} className="hidden" />
         </div>
       )}
 
@@ -1050,6 +1349,8 @@ Be specific about identifying features like coloration, body shape, fin structur
               { id: 'sos', icon: Phone, label: 'SOS' },
               { id: 'chat', icon: MessageCircle, label: 'AI Chat' },
               { id: 'encyclopedia', icon: Book, label: 'Wiki' },
+              { id: 'profile', icon: UserIcon, label: 'Profile' },
+              ...(_user?.role === 'admin' ? [{ id: 'admin', icon: Shield, label: 'Admin' }] : []),
             ].map((tab) => (
               <button
                 key={tab.id}

@@ -5,7 +5,7 @@ import CNNModel from './AI/CNNModel';
 import TeamSection from './TeamSection';
 
 interface AboutProps {
-    onLogin: (userData: { name: string; email: string }) => void;
+    onLogin: (userData: { name: string; email: string; role?: 'user' | 'admin' }) => void;
 }
 
 export default function About({ onLogin }: AboutProps) {

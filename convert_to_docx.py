@@ -38,9 +38,14 @@ def create_docx(markdown_path, docx_path):
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
             continue
 
+        # Header 2
+        if line.startswith('## '):
+            doc.add_heading(line[3:], level=1)
+            continue
+
         # Header 3
         if line.startswith('### '):
-            doc.add_heading(line[4:], level=1)
+            doc.add_heading(line[4:], level=2)
             continue
 
         # Header 4

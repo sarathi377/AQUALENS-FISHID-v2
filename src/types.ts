@@ -52,6 +52,13 @@ export interface User {
     email: string;
     picture: string;
     provider: string;
+    phone?: string;
+    location?: string;
+    bio?: string;
+    joinedAt?: string;
+    role?: 'user' | 'admin';
+    totalScans?: number;
+    password?: string;
 }
 
 export interface UserLocation {
