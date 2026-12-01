@@ -6,7 +6,7 @@ import FishAnalysisDashboard from './components/FishAnalysisDashboard';
 import About from './components/About';
 import UserProfile from './components/UserProfile';
 import AdminPortal from './components/AdminPortal';
-import { supabase, isSupabaseConfigured } from './lib/supabase';
+import { supabase, isSupabaseConfigured, syncSupabaseProfile } from './lib/supabase';
 import { defaultFishDatabase } from './data/fishWikiData';
 
 import {
@@ -217,18 +217,21 @@ Return ONLY the text.`;
     initializeUser();
 
     if (!isSupabaseConfigured || !supabase) return;
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: authListener } = supabase.auth.onAuthStateChange(async (_event, session) => {
       if (session?.user) {
-        const email = session.user.email || '';
-        const name = (session.user.user_metadata?.name as string) || email.split('@')[0];
+        const profile = await syncSupabaseProfile(session.user);
         localStorage.setItem('aqualens_logged_in', 'true');
-        localStorage.setItem('aqualens_current_user', JSON.stringify({ name, email, role: 'user' }));
+        localStorage.setItem('aqualens_current_user', JSON.stringify({
+          name: profile.name,
+          email: profile.email,
+          role: profile.role,
+        }));
         setUser({
           id: session.user.id,
-          name,
-          email,
-          role: 'user',
-          picture: `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=random`,
+          name: profile.name,
+          email: profile.email,
+          role: profile.role,
+          picture: `https://ui-avatars.com/api/?name=${encodeURIComponent(profile.name)}&background=random`,
           provider: 'supabase',
         });
         setIsLoggedIn(true);

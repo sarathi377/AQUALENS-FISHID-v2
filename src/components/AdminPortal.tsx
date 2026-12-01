@@ -5,6 +5,7 @@ import {
   UserPlus, Crown, User as UserIcon, RefreshCw, Database, Upload
 } from 'lucide-react';
 import { FishData, HistoryItem, Department, User } from '../types';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
 
 interface AdminPortalProps {
   currentUser: User | null;
@@ -80,15 +81,65 @@ export default function AdminPortal({
   });
 
   const [toast, setToast] = useState<string | null>(null);
+  const [loadingUsers, setLoadingUsers] = useState(false);
+  const [userLoadWarning, setUserLoadWarning] = useState<string | null>(null);
 
   const notify = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 2500);
   };
 
-  const loadUsers = () => {
-    const stored = JSON.parse(localStorage.getItem('aqualens_users') || '[]');
-    setUsers(stored);
+  const loadUsers = async () => {
+    const localUsers: any[] = JSON.parse(localStorage.getItem('aqualens_users') || '[]');
+    if (!isSupabaseConfigured || !supabase) {
+      setUsers(localUsers);
+      return;
+    }
+
+    setLoadingUsers(true);
+    setUserLoadWarning(null);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id, name, email, role, phone, location, bio, total_scans, joined_at')
+        .order('joined_at', { ascending: false });
+
+      if (error) {
+        setUserLoadWarning(`Could not load Supabase profiles: ${error.message}`);
+        setUsers(localUsers);
+        return;
+      }
+
+      if (!sessionData.session && (!data || data.length === 0)) {
+        setUserLoadWarning('Signed in with local admin. Sign in with a Supabase admin account to view all cloud users.');
+      }
+
+      const remoteUsers = (data || []).map((row: any) => ({
+        id: row.id,
+        name: row.name || row.email?.split('@')[0] || 'User',
+        email: row.email,
+        role: row.role || 'user',
+        phone: row.phone || '',
+        location: row.location || '',
+        bio: row.bio || '',
+        totalScans: row.total_scans || 0,
+        joinedAt: row.joined_at,
+        source: 'supabase',
+      }));
+
+      // Merge remote Supabase users with any local-only accounts (e.g. seeded admin)
+      const remoteEmails = new Set(remoteUsers.map((u: any) => (u.email || '').toLowerCase()));
+      const merged = [
+        ...remoteUsers,
+        ...localUsers.filter((u: any) => !remoteEmails.has((u.email || '').toLowerCase())),
+      ];
+      setUsers(merged);
+    } catch {
+      setUsers(localUsers);
+    } finally {
+      setLoadingUsers(false);
+    }
   };
 
   useEffect(() => {
@@ -120,29 +171,68 @@ export default function AdminPortal({
     notify('User created');
   };
 
-  const handleToggleRole = (email: string) => {
+  const handleToggleRole = async (email: string) => {
     if (email === currentUser?.email) {
       notify('Cannot change your own role');
       return;
     }
+    const target = users.find(u => u.email === email);
+    const nextRole = target?.role === 'admin' ? 'user' : 'admin';
+
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ role: nextRole, updated_at: new Date().toISOString() })
+        .eq('email', email);
+      if (error) {
+        notify(`Failed to update role: ${error.message}`);
+        return;
+      }
+    }
+
     const updated = users.map(u =>
-      u.email === email ? { ...u, role: u.role === 'admin' ? 'user' : 'admin' } : u
+      u.email === email ? { ...u, role: nextRole } : u
     );
     saveUsers(updated);
     notify('User role updated');
   };
 
-  const handleDeleteUser = (email: string) => {
+  const handleDeleteUser = async (email: string) => {
     if (email === currentUser?.email) {
       notify('Cannot delete your own account');
       return;
+    }
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase
+        .from('profiles')
+        .delete()
+        .eq('email', email);
+      if (error) {
+        notify(`Failed to delete user: ${error.message}`);
+        return;
+      }
     }
     saveUsers(users.filter(u => u.email !== email));
     notify('User deleted');
   };
 
-  const handleSaveUserEdit = () => {
+  const handleSaveUserEdit = async () => {
     if (!editUserForm) return;
+    if (isSupabaseConfigured && supabase && editingUserEmail) {
+      const { error } = await supabase
+        .from('profiles')
+        .update({
+          name: editUserForm.name,
+          phone: editUserForm.phone || '',
+          location: editUserForm.location || '',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('email', editingUserEmail);
+      if (error) {
+        notify(`Failed to update user: ${error.message}`);
+        return;
+      }
+    }
     const updated = users.map(u => (u.email === editingUserEmail ? { ...u, ...editUserForm } : u));
     saveUsers(updated);
     setEditingUserEmail(null);
@@ -460,6 +550,17 @@ export default function AdminPortal({
                 Create Account
               </button>
             </form>
+          )}
+
+          {userLoadWarning && (
+            <div className="flex items-start gap-2.5 p-3.5 text-xs border rounded-xl bg-amber-500/10 border-amber-500/30 text-amber-300">
+              <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-400" />
+              <span>{userLoadWarning}</span>
+            </div>
+          )}
+
+          {loadingUsers && (
+            <p className="text-xs text-slate-400">Loading users from Supabase...</p>
           )}
 
           <div className="space-y-3">

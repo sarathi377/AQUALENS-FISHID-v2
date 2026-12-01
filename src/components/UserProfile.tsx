@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   User, Mail, Phone, MapPin, FileText, Camera, Edit3, Save, X,
   Fish, Clock, Shield, LogOut, ChevronRight, Award, Trash2
 } from 'lucide-react';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
 
 interface UserProfileProps {
   currentUser: { name: string; email: string; role?: string };
@@ -37,13 +38,52 @@ export default function UserProfile({ currentUser, scanHistory, onLogout, onClea
 
   const [editForm, setEditForm] = useState({ ...profile });
 
-  const saveProfile = () => {
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase || !currentUser.email) return;
+    supabase
+      .from('profiles')
+      .select('name, email, phone, location, bio, joined_at, role, total_scans')
+      .eq('email', currentUser.email)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (data) {
+          const synced = {
+            name: data.name || currentUser.name,
+            email: data.email || currentUser.email,
+            phone: data.phone || '',
+            location: data.location || '',
+            bio: data.bio || '',
+            joinedAt: data.joined_at || new Date().toISOString(),
+            role: data.role || currentUser.role || 'user',
+            totalScans: data.total_scans || 0,
+          };
+          setProfile(synced);
+          setEditForm(synced);
+        }
+      });
+  }, [currentUser.email]);
+
+  const saveProfile = async () => {
     const users: any[] = JSON.parse(localStorage.getItem('aqualens_users') || '[]');
     const idx = users.findIndex((u: any) => u.email === currentUser.email);
     if (idx !== -1) {
       users[idx] = { ...users[idx], ...editForm };
       localStorage.setItem('aqualens_users', JSON.stringify(users));
     }
+
+    if (isSupabaseConfigured && supabase) {
+      await supabase
+        .from('profiles')
+        .update({
+          name: editForm.name,
+          phone: editForm.phone,
+          location: editForm.location,
+          bio: editForm.bio,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('email', currentUser.email);
+    }
+
     setProfile({ ...editForm });
     setEditing(false);
     setSaved(true);

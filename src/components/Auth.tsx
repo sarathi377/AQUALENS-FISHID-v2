@@ -3,7 +3,7 @@ import {
     Fish, Mail, Lock, User, ArrowRight, Loader2, AlertCircle,
     Eye, EyeOff, Sparkles, CheckCircle2, RefreshCw, KeyRound, ArrowLeft
 } from 'lucide-react';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { supabase, isSupabaseConfigured, syncSupabaseProfile } from '../lib/supabase';
 
 interface AuthProps {
     onLogin: (userData: { name: string; email: string; role?: 'user' | 'admin' }) => void;
@@ -229,14 +229,14 @@ export default function Auth({ onLogin }: AuthProps) {
                     }
 
                     if (data.user) {
-                        const name = (data.user.user_metadata?.name as string) || formData.email.split('@')[0];
+                        const profile = await syncSupabaseProfile(data.user);
                         localStorage.setItem('aqualens_logged_in', 'true');
                         localStorage.setItem('aqualens_current_user', JSON.stringify({
-                            name,
-                            email: data.user.email || formData.email,
-                            role: 'user',
+                            name: profile.name,
+                            email: profile.email,
+                            role: profile.role,
                         }));
-                        onLogin({ name, email: data.user.email || formData.email, role: 'user' });
+                        onLogin({ name: profile.name, email: profile.email, role: profile.role });
                     }
                 } else {
                     await new Promise(resolve => setTimeout(resolve, 600));
@@ -301,13 +301,14 @@ export default function Auth({ onLogin }: AuthProps) {
                         // Supabase requires email verification before creating a session
                         setVerificationEmail(formData.email);
                     } else if (data.session && data.user) {
+                        const profile = await syncSupabaseProfile(data.user);
                         localStorage.setItem('aqualens_logged_in', 'true');
                         localStorage.setItem('aqualens_current_user', JSON.stringify({
-                            name: formData.name,
-                            email: formData.email,
-                            role: 'user',
+                            name: profile.name,
+                            email: profile.email,
+                            role: profile.role,
                         }));
-                        onLogin({ name: formData.name, email: formData.email, role: 'user' });
+                        onLogin({ name: profile.name, email: profile.email, role: profile.role });
                     }
                 } else {
                     await new Promise(resolve => setTimeout(resolve, 600));
